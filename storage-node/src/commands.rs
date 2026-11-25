@@ -1,25 +1,8 @@
-use std::time::Duration;
-
-use crate::db::{IncrError, Server, WrongType, NUM_DBS};
+use crate::db::{Db, End, WrongType};
 use crate::frame::Frame;
 
-
-const MAX_BLOCKING_KEYS: usize = 5;
-
-pub struct ConnState {
-    pub selected: usize,
-
-    pub first_command: bool,
-}
-
-impl ConnState {
-    pub fn new() -> Self {
-        ConnState {
-            selected: 0,
-            first_command: true,
-        }
-    }
-}
+const WRONGTYPE: &str = "WRONGTYPE Operation against a key holding the wrong kind of value";
+const NOT_AN_INTEGER: &str = "ERR value is not an integer or out of range";
 
 fn arity_err(name: &str) -> Frame {
     Frame::Error(format!(
@@ -28,45 +11,31 @@ fn arity_err(name: &str) -> Frame {
     ))
 }
 
-fn wrongtype() -> Frame {
-    Frame::error("WRONGTYPE Operation against a key holding the wrong kind of value")
+fn parse_i64(raw: &[u8]) -> Option<i64> {
+    std::str::from_utf8(raw).ok()?.parse().ok()
 }
 
+fn reply<T>(result: Result<T, WrongType>, ok: impl FnOnce(T) -> Frame) -> Frame {
+    result.map_or_else(|WrongType| Frame::error(WRONGTYPE), ok)
+}
+
+
 pub fn parse_command(frame: Frame) -> Result<Vec<Vec<u8>>, Frame> {
+    const BAD: &str = "ERR Protocol error: expected array of bulk strings";
     match frame {
         Frame::Array(items) if !items.is_empty() => items
             .into_iter()
             .map(|f| match f {
                 Frame::Bulk(b) => Ok(b),
-                _ => Err(Frame::error(
-                    "ERR Protocol error: expected array of bulk strings",
-                )),
+                _ => Err(Frame::error(BAD)),
             })
             .collect(),
-        _ => Err(Frame::error(
-            "ERR Protocol error: expected array of bulk strings",
-        )),
+        _ => Err(Frame::error(BAD)),
     }
 }
 
-fn parse_timeout(raw: &[u8]) -> Result<Option<Duration>, Frame> {
-    let secs = std::str::from_utf8(raw)
-        .ok()
-        .and_then(|s| s.parse::<f64>().ok())
-        .filter(|f| f.is_finite())
-        .ok_or_else(|| Frame::error("ERR timeout is not a float or out of range"))?;
-    if secs < 0.0 {
-        return Err(Frame::error("ERR timeout is negative"));
-    }
-    if secs == 0.0 || secs > 3.0e8 {
-        return Ok(None);
-    }
-    Ok(Some(Duration::from_secs_f64(secs)))
-}
 
-
-pub async fn execute(args: Vec<Vec<u8>>, server: &Server, conn: &mut ConnState) -> Frame {
-    let was_first = std::mem::replace(&mut conn.first_command, false);
+pub fn execute(args: Vec<Vec<u8>>, db: &Db) -> Frame {
     let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
     let args = &args[1..];
 
@@ -77,27 +46,15 @@ pub async fn execute(args: Vec<Vec<u8>>, server: &Server, conn: &mut ConnState) 
             _ => arity_err(&name),
         },
 
+        // As in Redis Cluster, only database 0 exists.
         "SELECT" => {
             if args.len() != 1 {
                 return arity_err(&name);
             }
-            if !was_first {
-                return Frame::error(
-                    "ERR SELECT is only allowed as the first command of a session",
-                );
-            }
-            let idx = std::str::from_utf8(&args[0])
-                .ok()
-                .and_then(|s| s.parse::<i64>().ok());
-            match idx {
-                None => Frame::error("ERR value is not an integer or out of range"),
-                Some(i) if i < 0 || i >= NUM_DBS as i64 => {
-                    Frame::error("ERR DB index is out of range")
-                }
-                Some(i) => {
-                    conn.selected = i as usize;
-                    Frame::simple("OK")
-                }
+            match parse_i64(&args[0]) {
+                None => Frame::error(NOT_AN_INTEGER),
+                Some(0) => Frame::simple("OK"),
+                Some(_) => Frame::error("ERR DB index is out of range"),
             }
         }
 
@@ -105,104 +62,123 @@ pub async fn execute(args: Vec<Vec<u8>>, server: &Server, conn: &mut ConnState) 
             if args.len() != 1 {
                 return arity_err(&name);
             }
-            let result = server.lock(conn.selected).get(&args[0]);
-            match result {
-                Ok(Some(v)) => Frame::Bulk(v),
-                Ok(None) => Frame::Null,
-                Err(_) => wrongtype(),
-            }
+            reply(db.get(&args[0]), |v| v.map_or(Frame::Null, Frame::Bulk))
         }
 
-        "SET" => {
-            if args.len() != 2 {
-                return arity_err(&name);
+        "SET" => match args.len() {
+            2 => {
+                db.set(args[0].clone(), args[1].clone());
+                Frame::simple("OK")
             }
-            server
-                .lock(conn.selected)
-                .set(args[0].clone(), args[1].clone());
-            Frame::simple("OK")
-        }
+            // Real SET takes options (EX, NX, ...); we don't.
+            n if n > 2 => Frame::error("ERR syntax error"),
+            _ => arity_err(&name),
+        },
 
         "EXISTS" => {
             if args.is_empty() {
                 return arity_err(&name);
             }
-            let db = server.lock(conn.selected);
-            let count = args.iter().filter(|k| db.exists(k)).count();
-            drop(db);
-            Frame::Integer(count as i64)
-        }
-
-        "SADD" => {
-            if args.len() < 2 {
-                return arity_err(&name);
-            }
-            let result = server
-                .lock(conn.selected)
-                .sadd(args[0].clone(), args[1..].to_vec());
-            match result {
-                Ok(added) => Frame::Integer(added as i64),
-                Err(_) => wrongtype(),
-            }
-        }
-
-        "INCR" => {
-            if args.len() != 1 {
-                return arity_err(&name);
-            }
-            let result = server.lock(conn.selected).incr(&args[0]);
-            match result {
-                Ok(n) => Frame::Integer(n),
-                Err(IncrError::WrongType) => wrongtype(),
-                Err(IncrError::NotInteger) => {
-                    Frame::error("ERR value is not an integer or out of range")
-                }
-                Err(IncrError::Overflow) => {
-                    Frame::error("ERR increment or decrement would overflow")
-                }
-            }
+            Frame::Integer(db.exists(args))
         }
 
         "LPUSH" | "RPUSH" => {
             if args.len() < 2 {
                 return arity_err(&name);
             }
-            let front = name == "LPUSH";
-            let result = server
-                .lock(conn.selected)
-                .push(args[0].clone(), args[1..].to_vec(), front);
-            match result {
-                Ok(len) => Frame::Integer(len as i64),
-                Err(_) => wrongtype(),
-            }
+            let end = if name == "LPUSH" { End::Left } else { End::Right };
+            reply(db.push(args[0].clone(), args[1..].to_vec(), end), Frame::Integer)
         }
 
-        "BLPOP" | "BRPOP" => {
-            if args.len() < 2 {
+        "LRANGE" => {
+            if args.len() != 3 {
                 return arity_err(&name);
             }
-            let (keys, last) = args.split_at(args.len() - 1);
-            if keys.len() > MAX_BLOCKING_KEYS {
-                return Frame::error("ERR a blocking pop can wait on at most 5 keys");
-            }
-            let timeout = match parse_timeout(&last[0]) {
-                Ok(t) => t,
-                Err(e) => return e,
+            let (Some(start), Some(stop)) = (parse_i64(&args[1]), parse_i64(&args[2])) else {
+                return Frame::error(NOT_AN_INTEGER);
             };
-            let front = name == "BLPOP";
-            match server
-                .blocking_pop(conn.selected, keys, front, timeout)
-                .await
-            {
-                Ok(Some((key, value))) => Frame::Array(vec![Frame::Bulk(key), Frame::Bulk(value)]),
-                Ok(None) => Frame::NullArray,
-                Err(WrongType) => wrongtype(),
+            reply(db.lrange(&args[0], start, stop), |items| {
+                Frame::Array(items.into_iter().map(Frame::Bulk).collect())
+            })
+        }
+
+        "LLEN" => {
+            if args.len() != 1 {
+                return arity_err(&name);
             }
+            reply(db.llen(&args[0]), Frame::Integer)
+        }
+
+        "DBSIZE" => {
+            if !args.is_empty() {
+                return arity_err(&name);
+            }
+            Frame::Integer(db.len() as i64)
         }
 
         _ => Frame::Error(format!(
             "ERR unknown command '{}'",
             name.to_ascii_lowercase()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(db: &Db, args: &[&str]) -> Frame {
+        let frame = Frame::Array(args.iter().map(|a| Frame::bulk(a.as_bytes())).collect());
+        match parse_command(frame) {
+            Ok(args) => execute(args, db),
+            Err(e) => e,
+        }
+    }
+
+    fn is_error(f: &Frame, prefix: &str) -> bool {
+        matches!(f, Frame::Error(e) if e.starts_with(prefix))
+    }
+
+    #[test]
+    fn ping_select_and_case_insensitivity() {
+        let db = Db::new();
+        assert_eq!(run(&db, &["pInG"]), Frame::simple("PONG"));
+        assert_eq!(run(&db, &["PING", "hi"]), Frame::bulk("hi"));
+        assert_eq!(run(&db, &["SELECT", "0"]), Frame::simple("OK"));
+        assert!(is_error(&run(&db, &["SELECT", "1"]), "ERR DB index is out of range"));
+        assert!(is_error(&run(&db, &["SELECT", "x"]), "ERR value is not an integer"));
+    }
+
+    #[test]
+    fn strings_and_lists() {
+        let db = Db::new();
+        assert_eq!(run(&db, &["GET", "k"]), Frame::Null);
+        assert_eq!(run(&db, &["SET", "k", "v"]), Frame::simple("OK"));
+        assert_eq!(run(&db, &["GET", "k"]), Frame::bulk("v"));
+        assert_eq!(run(&db, &["RPUSH", "l", "a", "b"]), Frame::Integer(2));
+        assert_eq!(run(&db, &["LPUSH", "l", "z"]), Frame::Integer(3));
+        assert_eq!(run(&db, &["LLEN", "l"]), Frame::Integer(3));
+        assert_eq!(
+            run(&db, &["LRANGE", "l", "0", "-1"]),
+            Frame::Array(vec![Frame::bulk("z"), Frame::bulk("a"), Frame::bulk("b")])
+        );
+        assert_eq!(run(&db, &["EXISTS", "l", "nope", "l"]), Frame::Integer(2));
+        assert_eq!(run(&db, &["DBSIZE"]), Frame::Integer(2));
+    }
+
+    #[test]
+    fn errors() {
+        let db = Db::new();
+        assert!(is_error(&run(&db, &["GET"]), "ERR wrong number of arguments for 'get'"));
+        assert!(is_error(&run(&db, &["SET", "k", "v", "EX", "10"]), "ERR syntax error"));
+        assert!(is_error(&run(&db, &["BLPOP", "l", "0"]), "ERR unknown command 'blpop'"));
+        assert!(is_error(&run(&db, &["SADD", "s", "a"]), "ERR unknown command 'sadd'"));
+        assert!(is_error(&run(&db, &["LRANGE", "l", "0", "x"]), "ERR value is not an integer"));
+        assert!(is_error(&run(&db, &["LRANGE", "l", "0"]), "ERR wrong number of arguments"));
+        run(&db, &["SET", "s", "v"]);
+        assert!(is_error(&run(&db, &["RPUSH", "s", "a"]), "WRONGTYPE"));
+        assert!(is_error(&run(&db, &["LLEN", "s"]), "WRONGTYPE"));
+        assert!(is_error(&run(&db, &["LRANGE", "s", "0", "-1"]), "WRONGTYPE"));
+        assert!(is_error(&parse_command(Frame::Array(vec![])).unwrap_err(), "ERR Protocol"));
     }
 }
