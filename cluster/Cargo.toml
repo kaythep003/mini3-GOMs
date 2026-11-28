@@ -1,0 +1,11 @@
+[package]
+name = "cluster"
+version = "1.0.0"
+edition = "2021"
+
+
+[dependencies]
+micro_redis = { path = "../storage-node", package = "storage-node" }
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
