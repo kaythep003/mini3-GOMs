@@ -1,11 +1,11 @@
 pub mod frame;
+pub mod ring;
 
 mod commands;
 mod connection;
 mod db;
 
 use std::io;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 

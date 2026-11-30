@@ -1,18 +1,17 @@
 [package]
-name = "mini2-GOMS"
+name = "storage-node"
 version = "1.0.0"
 edition = "2021"
-
-[[bin]]
-name = "micro_redis"
-path = "src/main.rs"
 
 [lib]
 name = "micro_redis"
 path = "src/server.rs"
 
+[[bin]]
+name = "storage-node"
+path = "src/main.rs"
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 clap = { version = "4", features = ["derive"] }
-
-[dev-dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
