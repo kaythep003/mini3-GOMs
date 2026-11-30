@@ -51,6 +51,25 @@ impl Conns {
     }
 }
 
+const BATCH: usize = 500;
+
+async fn load_batched(conns: &mut Conns, dst: &str, entries: Vec<Entry>) -> Result<usize, String> {
+    let n = entries.len();
+    let mut batch: Vec<Vec<Vec<u8>>> = Vec::with_capacity(BATCH);
+    for (key, kind, items) in entries {
+        let mut args = vec![b"XLOAD".to_vec(), key, kind];
+        args.extend(items);
+        batch.push(args);
+        if batch.len() == BATCH {
+            conns.call_many(dst, &batch).await?;
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        conns.call_many(dst, &batch).await?;
+    }
+    Ok(n)
+}
 
 pub async fn install(addr: &str, epoch: u64, vnodes: usize, nodes: &[String]) -> Result<(), String> {
     let (e, v) = (epoch.to_string(), vnodes.to_string());
@@ -106,10 +125,34 @@ async fn dump(src: &str) -> Result<Vec<(Vec<u8>, Vec<u8>, Vec<Vec<u8>>)>, String
         .collect()
 }
 
-async fn load(conns: &mut Conns, dst: &str, key: Vec<u8>, kind: Vec<u8>, items: Vec<Vec<u8>>) -> Result<(), String> {
-    let mut args = vec![b"XLOAD".to_vec(), key, kind];
-    args.extend(items);
-    conns.call(dst, &args).await.map(|_| ())
+type Entry = (Vec<u8>, Vec<u8>, Vec<Vec<u8>>);
+
+async fn all<F>(jobs: Vec<F>) -> Result<usize, String>
+where
+    F: std::future::Future<Output = Result<usize, String>> + Send + 'static,
+{
+    let mut set = tokio::task::JoinSet::new();
+    for job in jobs {
+        set.spawn(job);
+    }
+    let (mut total, mut first_err) = (0, None);
+    while let Some(done) = set.join_next().await {
+        match done {
+            Ok(Ok(n)) => total += n,
+            Ok(Err(e)) => first_err = first_err.or(Some(e)),
+            Err(e) => first_err = first_err.or(Some(format!("copy task failed: {e}"))),
+        }
+    }
+    first_err.map_or(Ok(total), Err)
+}
+
+async fn copy_all(src: String, dst: String) -> Result<usize, String> {
+    let entries = dump(&src).await?;
+    load_batched(&mut Conns::default(), &dst, entries).await
+}
+
+async fn load_all(dst: String, entries: Vec<Entry>) -> Result<usize, String> {
+    load_batched(&mut Conns::default(), &dst, entries).await
 }
 
 fn sorted_with(nodes: &[String], extra: &str) -> Vec<String> {
@@ -203,7 +246,7 @@ async fn add_node_inner(
     if let Err(e) = flip {
         return Err(format!("the switch to epoch {next_epoch} did not finish ({e}); the cluster needs attention"));
     }
-    
+
     state.publish(next_epoch, next.to_vec());
 
 

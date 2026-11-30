@@ -37,4 +37,30 @@ impl Client {
             }
         }
     }
+    pub async fn call_many(&mut self, commands: &[Vec<Vec<u8>>]) -> io::Result<Vec<Frame>> {
+        let mut out = Vec::new();
+        for args in commands {
+            Frame::Array(args.iter().map(|a| Frame::bulk(a.as_slice())).collect()).encode(&mut out);
+        }
+        self.stream.write_all(&out).await?;
+        let mut replies = Vec::with_capacity(commands.len());
+        while replies.len() < commands.len() {
+            match frame::parse(&self.buf) {
+                Ok(Some((reply, used))) => {
+                    self.buf.drain(..used);
+                    replies.push(reply);
+                    continue;
+                }
+                Ok(None) => {}
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+            }
+            if self.stream.read_buf(&mut self.buf).await? == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "connection closed before all replies",
+                ));
+            }
+        }
+        Ok(replies)
+    }
 }
