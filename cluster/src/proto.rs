@@ -26,7 +26,6 @@ fn expect_string(frame: Frame) -> Result<String, String> {
     }
 }
 
-/// What a router needs to build the ring.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RingInfo {
     pub epoch: u64,
@@ -71,7 +70,6 @@ impl RingInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeStatus {
     pub addr: String,
-    /// `None` if the node did not answer.
     pub keys: Option<u64>,
 }
 
@@ -79,7 +77,6 @@ pub struct NodeStatus {
 pub struct StatusInfo {
     pub epoch: u64,
     pub vnodes: usize,
-    /// A one-line description of the change in progress, or "none".
     pub progress: String,
     pub nodes: Vec<NodeStatus>,
 }
@@ -129,7 +126,6 @@ impl StatusInfo {
     }
 }
 
-/// The text `cluster-ctl status` prints.
 pub fn format_status(s: &StatusInfo) -> String {
     let name_w = s
         .nodes

@@ -3,9 +3,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use cluster::client::Client;
 use cluster::proto::{format_status, StatusInfo};
+use micro_redis::frame::Frame;
 
 #[derive(Parser, Debug)]
-#[command(name = "cluster-ctl", about = "Control a Micro-Redis cluster")]
+#[command(name = "cluster_ctrl")]
 struct Cli {
     #[arg(long, global = true, default_value = "127.0.0.1:7000")]
     coordinator: String,
@@ -20,6 +21,19 @@ enum Cmd {
     AddNode { addr: String },
 
     RemoveNode { addr: String },
+}
+async fn change(coordinator: &str, command: &str, addr: &str) -> Result<(), String> {
+    let mut client = Client::connect(coordinator)
+        .await
+        .map_err(|e| format!("cannot reach the coordinator at {coordinator}: {e}"))?;
+    match client.call(&[command, addr]).await.map_err(|e| format!("{command} failed: {e}"))? {
+        Frame::Simple(msg) => {
+            println!("{msg}");
+            Ok(())
+        }
+        Frame::Error(e) => Err(e),
+        other => Err(format!("unexpected reply: {other:?}")),
+    }
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
@@ -36,12 +50,8 @@ async fn run(cli: Cli) -> Result<(), String> {
             print!("{}", format_status(&info));
             Ok(())
         }
-        Cmd::AddNode { addr } => Err(format!(
-            "add-node {addr}: not implemented yet (the cluster is static)"
-        )),
-        Cmd::RemoveNode { addr } => Err(format!(
-            "remove-node {addr}: not implemented yet (the cluster is static)"
-        )),
+        Cmd::AddNode { addr } => change(&cli.coordinator, "ADDNODE", &addr).await,
+        Cmd::RemoveNode { addr } => change(&cli.coordinator, "REMOVENODE", &addr).await,
     }
 }
 

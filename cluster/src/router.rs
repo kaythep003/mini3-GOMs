@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use micro_redis::frame::Frame;
 use tokio::net::{TcpListener, TcpStream};
@@ -54,6 +54,18 @@ impl RouterState {
         Ok(())
     }
 }
+
+impl RouterState {
+    async fn catch_up(&self, seen: u64) {
+        let _ = self.refresh().await;
+        if self.view().epoch <= seen {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+
+const RETRY_WINDOW: Duration = Duration::from_secs(20);
 
 fn invalid(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
@@ -131,10 +143,81 @@ fn arity_err(name: &str) -> Frame {
     ))
 }
 
-async fn forward(nodes: &mut NodeConns, addr: &str, args: &[Vec<u8>]) -> Frame {
+enum Sent {
+    Reply(Frame),
+    Retry,
+}
+
+async fn send(state: &RouterState, nodes: &mut NodeConns, addr: &str, args: &[Vec<u8>], seen: u64) -> Sent {
     match nodes.call(addr, args).await {
-        Ok(reply) => reply,
-        Err(e) => Frame::Error(format!("ERR node {addr} unreachable: {e}")),
+        Ok(Frame::Error(e)) if e.starts_with("MOVED") => {
+            state.catch_up(seen).await;
+            Sent::Retry
+        }
+        Ok(Frame::Error(e)) if e.starts_with("TRYAGAIN") => {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Sent::Retry
+        }
+        Ok(reply) => Sent::Reply(reply),
+        Err(e) => {
+
+            let _ = state.refresh().await;
+            if state.view().ring.nodes().iter().any(|n| n == addr) {
+                Sent::Reply(Frame::Error(format!("ERR node {addr} unreachable: {e}")))
+            } else {
+                Sent::Retry
+            }
+        }
+    }
+}
+
+fn busy() -> Frame {
+    Frame::error("ERR the cluster is changing and this request waited too long, try again")
+}
+
+
+async fn keyed(state: &RouterState, nodes: &mut NodeConns, args: &[Vec<u8>]) -> Frame {
+    let deadline = Instant::now() + RETRY_WINDOW;
+    loop {
+        let view = state.view();
+        let addr = view.ring.owner(&args[1]).to_string();
+        if let Sent::Reply(reply) = send(state, nodes, &addr, args, view.epoch).await {
+            return reply;
+        }
+        if Instant::now() > deadline {
+            return busy();
+        }
+    }
+}
+
+
+async fn exists(state: &RouterState, nodes: &mut NodeConns, args: &[Vec<u8>]) -> Frame {
+    let deadline = Instant::now() + RETRY_WINDOW;
+    'again: loop {
+        let view = state.view();
+        let mut by_owner: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
+        for key in &args[1..] {
+            by_owner
+                .entry(view.ring.owner(key).to_string())
+                .or_default()
+                .push(key.clone());
+        }
+        let mut total = 0;
+        for (addr, keys) in by_owner {
+            let mut request = vec![b"EXISTS".to_vec()];
+            request.extend(keys);
+            match send(state, nodes, &addr, &request, view.epoch).await {
+                Sent::Reply(Frame::Integer(n)) => total += n,
+                Sent::Reply(other) => return other,
+                Sent::Retry => {
+                    if Instant::now() > deadline {
+                        return busy();
+                    }
+                    continue 'again;
+                }
+            }
+        }
+        return Frame::Integer(total);
     }
 }
 
@@ -145,11 +228,13 @@ async fn route(request: Frame, state: &RouterState, nodes: &mut NodeConns) -> Fr
     };
     let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
     match name.as_str() {
+        // Answered by the router itself.
         "PING" => match args.len() {
             1 => Frame::simple("PONG"),
             2 => Frame::Bulk(args[1].clone()),
             _ => arity_err(&name),
         },
+        // As in Redis Cluster, only database 0 exists.
         "SELECT" => {
             if args.len() != 2 {
                 return arity_err(&name);
@@ -165,32 +250,14 @@ async fn route(request: Frame, state: &RouterState, nodes: &mut NodeConns) -> Fr
             if args.len() < 2 {
                 return arity_err(&name);
             }
-            let addr = state.view().ring.owner(&args[1]).to_string();
-            forward(nodes, &addr, &args).await
+            keyed(state, nodes, &args).await
         }
 
         "EXISTS" => {
             if args.len() < 2 {
                 return arity_err(&name);
             }
-            let view = state.view();
-            let mut by_owner: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
-            for key in &args[1..] {
-                by_owner
-                    .entry(view.ring.owner(key).to_string())
-                    .or_default()
-                    .push(key.clone());
-            }
-            let mut total = 0;
-            for (addr, keys) in by_owner {
-                let mut request = vec![b"EXISTS".to_vec()];
-                request.extend(keys);
-                match forward(nodes, &addr, &request).await {
-                    Frame::Integer(n) => total += n,
-                    other => return other,
-                }
-            }
-            Frame::Integer(total)
+            exists(state, nodes, &args).await
         }
         _ => Frame::Error(format!(
             "ERR unknown command '{}'",
