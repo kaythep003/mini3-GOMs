@@ -1,0 +1,80 @@
+## Balance: 100000 keys over 5 nodes, mean of 30 trials
+
+| vnodes/node | fullest / average (mean) | fullest / average (worst trial) | emptiest / average (mean) |
+|---:|---:|---:|---:|
+| 1 | 2.28 | 3.45 | 0.22 |
+| 10 | 1.37 | 1.85 | 0.68 |
+| 100 | 1.11 | 1.30 | 0.89 |
+| 1000 | 1.04 | 1.10 | 0.96 |
+
+wrote results/balance.csv
+## Movement: 100000 keys, 100 vnodes/node, mean of 30 trials
+
+Fraction of keys that change owner when one node is added. Removing a node is the
+same change in reverse, so it moves exactly the same fraction.
+
+| change | ring | ideal | hash mod N |
+|---|---:|---:|---:|
+| add 2→3 | 0.334 | 0.333 | 0.667 |
+| add 3→4 | 0.255 | 0.250 | 0.746 |
+| add 4→5 | 0.197 | 0.200 | 0.799 |
+| add 5→6 | 0.165 | 0.167 | 0.834 |
+| add 6→7 | 0.139 | 0.143 | 0.854 |
+| add 7→8 | 0.127 | 0.125 | 0.873 |
+| add 8→9 | 0.108 | 0.111 | 0.888 |
+| add 9→10 | 0.104 | 0.100 | 0.900 |
+| add 10→11 | 0.089 | 0.091 | 0.909 |
+
+wrote results/movement.csv
+    Finished `release` profile [optimized] target(s) in 2.42s
+50000 keys, 14734 of them (29.5%) will move
+loading...
+adding 127.0.0.1:7101 ...
+coordinator: Simple("OK 127.0.0.1:7101 added at epoch 2, 14734 keys moved (fence 1 ms; writes to moving keys were held 72 ms: freeze+copy 62 ms, flip 10 ms; cleanup 6 ms)")
+## Latency while a node is added: 50000 keys (100 bytes), 24 clients
+
+Migration took 82 ms (14734 of 50000 keys moved). Latencies in milliseconds.
+
+| phase | operations | requests | p50 | p99 | max | errors |
+|---|---|---:|---:|---:|---:|---:|
+| before | moving keys (writes) | 62569 | 0.35 | 1.01 | 4.49 | 0 |
+| before | moving keys (reads) | 62802 | 0.35 | 1.02 | 4.70 | 0 |
+| before | not-moving keys | 62706 | 0.35 | 1.02 | 4.46 | 0 |
+| during | moving keys (writes) | 87 | 0.38 | 81.31 | 81.31 | 0 |
+| during | moving keys (reads) | 1311 | 0.35 | 10.59 | 12.13 | 0 |
+| during | not-moving keys | 1330 | 0.36 | 4.34 | 10.86 | 0 |
+| after | moving keys (writes) | 70414 | 0.32 | 0.77 | 2.45 | 0 |
+| after | moving keys (reads) | 70906 | 0.32 | 0.77 | 4.47 | 0 |
+| after | not-moving keys | 68717 | 0.33 | 0.80 | 3.17 | 0 |
+
+wrote results/latency-50000/latency.csv
+    Finished `release` profile [optimized] target(s) in 2.25s
+300000 keys, 89091 of them (29.7%) will move
+loading...
+adding 127.0.0.1:7101 ...
+coordinator: Simple("OK 127.0.0.1:7101 added at epoch 2, 89091 keys moved (fence 1 ms; writes to moving keys were held 353 ms: freeze+copy 350 ms, flip 2 ms; cleanup 46 ms)")
+## Latency while a node is added: 300000 keys (100 bytes), 24 clients
+
+Migration took 402 ms (89091 of 300000 keys moved). Latencies in milliseconds.
+
+| phase | operations | requests | p50 | p99 | max | errors |
+|---|---|---:|---:|---:|---:|---:|
+| before | moving keys (writes) | 63572 | 0.34 | 0.96 | 11.54 | 0 |
+| before | moving keys (reads) | 63962 | 0.33 | 0.97 | 11.74 | 0 |
+| before | not-moving keys | 63826 | 0.33 | 0.97 | 11.46 | 0 |
+| during | moving keys (writes) | 1127 | 0.29 | 0.64 | 361.71 | 0 |
+| during | moving keys (reads) | 8079 | 0.32 | 0.94 | 34.95 | 0 |
+| during | not-moving keys | 7040 | 0.33 | 1.00 | 35.20 | 0 |
+| after | moving keys (writes) | 64646 | 0.34 | 0.87 | 13.94 | 0 |
+| after | moving keys (reads) | 64967 | 0.34 | 0.87 | 13.89 | 0 |
+| after | not-moving keys | 62296 | 0.35 | 0.91 | 14.06 | 0 |
+
+wrote results/latency-300000/latency.csv
+    Finished `release` profile [optimized] target(s) in 2.74s
+requests: 200000, connections: 50, keyspace: 100000, value size: 100 bytes
+== direct to one storage node (port 7200)
+SET: 51773.23 requests per second, p50=0.303 msec
+GET: 65082.98 requests per second, p50=0.367 msec
+== through a router, 3 storage nodes (port 6379)
+SET: 69905.62 requests per second, p50=0.463 msec
+GET: 73421.44 requests per second, p50=0.447 msec

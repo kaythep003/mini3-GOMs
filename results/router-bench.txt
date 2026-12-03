@@ -1,0 +1,7 @@
+requests: 200000, connections: 50, keyspace: 100000, value size: 100 bytes
+== direct to one storage node (port 7200)
+SET: 65811.12 requests per second, p50=0.343 msec
+GET: 98716.68 requests per second, p50=0.327 msec
+== through a router, 3 storage nodes (port 6379)
+SET: 72280.45 requests per second, p50=0.455 msec
+GET: 73099.41 requests per second, p50=0.447 msec

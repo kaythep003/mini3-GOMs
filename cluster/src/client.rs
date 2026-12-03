@@ -1,3 +1,5 @@
+//! A minimal RESP client: one connection, one command at a time.
+
 use std::io;
 
 use micro_redis::frame::{self, Frame};
@@ -16,7 +18,8 @@ impl Client {
         Ok(Client { stream, buf: Vec::with_capacity(4096) })
     }
 
-
+    /// Send a command and wait for its reply. An error reply from the server
+    /// comes back as `Ok(Frame::Error(..))`; `Err` means the connection failed.
     pub async fn call<A: AsRef<[u8]>>(&mut self, args: &[A]) -> io::Result<Frame> {
         let request = Frame::Array(args.iter().map(|a| Frame::bulk(a.as_ref())).collect());
         self.stream.write_all(&request.to_bytes()).await?;
@@ -37,6 +40,9 @@ impl Client {
             }
         }
     }
+
+    /// Send several commands back to back and then read all the replies, in order.
+    /// Much faster than `call` in a loop when there are many small commands.
     pub async fn call_many(&mut self, commands: &[Vec<Vec<u8>>]) -> io::Result<Vec<Frame>> {
         let mut out = Vec::new();
         for args in commands {

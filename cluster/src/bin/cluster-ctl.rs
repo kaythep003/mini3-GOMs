@@ -6,7 +6,7 @@ use cluster::proto::{format_status, StatusInfo};
 use micro_redis::frame::Frame;
 
 #[derive(Parser, Debug)]
-#[command(name = "cluster_ctrl")]
+#[command(name = "cluster-ctl")]
 struct Cli {
     #[arg(long, global = true, default_value = "127.0.0.1:7000")]
     coordinator: String,

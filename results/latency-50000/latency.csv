@@ -1,0 +1,10 @@
+phase,operations,requests,p50_ms,p99_ms,max_ms,errors
+before,moving keys (writes),62569,0.352,1.014,4.494,0
+before,moving keys (reads),62802,0.350,1.018,4.699,0
+before,not-moving keys,62706,0.351,1.021,4.461,0
+during,moving keys (writes),87,0.381,81.314,81.314,0
+during,moving keys (reads),1311,0.349,10.585,12.127,0
+during,not-moving keys,1330,0.356,4.336,10.858,0
+after,moving keys (writes),70414,0.321,0.768,2.450,0
+after,moving keys (reads),70906,0.319,0.767,4.474,0
+after,not-moving keys,68717,0.327,0.797,3.166,0

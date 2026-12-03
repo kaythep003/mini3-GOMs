@@ -149,7 +149,7 @@ fn rand_suffix() -> u64 {
 }
 
 fn tmpdir() -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("mrc-check-test-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("mrc-check-tests-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
