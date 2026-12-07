@@ -302,6 +302,20 @@ In `remove-node` ,the steps are reversed:
   
 * *If something fails during the flip* --> the coordinator retries each switch for a few seconds. By the failure model nodes do not crash, so this only covers slowness.
 
+### 5.5 Different protocols comparisons 
+
+There were several migration plans that had been considered to be implemented for this project. However, I still decided to go by *FREEZE-COPY-FLIP* strategy after weighing between different pros and cons as following,
+
+* the strategy meets all the requirements while yet not too complicated to follow
+*  Only keys that move are affected, writes to the other keys run at normal speed (Explain further below in section 6)
+*  It is easier to abort - in which a flush of new node returns everything to the starting state before the FLIP process
+
+<ins>*Alternatives in consideration*:</ins>
+1) *Using `hash(key) mod N`* --> More keys have to be copied when moving compared to using ring `1/(N+1)`
+2) *Stopping the whole cluster during the change* --> This was the first implementation on my migration protocol. However, it violates the requirement of which *no errors visiblw to clients*, and this version of latency experiment was much more worse compared to the current strategy
+3) *Copy while writes continue, record changes and then a brief final FREEZE*--> This plan has the best result for latency experiment. On the other hand, 
+version tracking of the node/ write-log/ catch-up loop have to be built additionally on top of the requirements to get this protocol working correctly. It is as well easier to catch bugs with actual testings compared to other plans.
+
 ## Section 6: Experiments
 
 ### 6.1 Balance 
